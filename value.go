@@ -399,7 +399,8 @@ func encodeInt(i interface{}, n uint64) ([]byte, error) {
 	default:
 		return []byte{}, wrapErrorf(ErrInvalidType, "writing %T as int", i)
 	}
-	// The value is read back in two's complement, so its top bit must be its sign.
+	// Encode in two's complement using the narrowest width of at least n bytes
+	// that holds v, so that the top bit of the first byte is the sign bit.
 	switch {
 	case -0x80 <= v && v < 0x80 && n < 2:
 		return []byte{byte(v)}, nil
