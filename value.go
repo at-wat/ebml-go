@@ -197,17 +197,17 @@ func readFull(r io.Reader, n uint64) ([]byte, error) {
 	}
 	b := make([]byte, size)
 	var nRead uint64
-	for {
+	fill := func() error {
 		m, err := io.ReadFull(r, b[nRead:])
 		nRead += uint64(m)
-		if err != nil {
-			if err == io.EOF && nRead > 0 {
-				err = io.ErrUnexpectedEOF
-			}
-			return b[:nRead], err
+		if err == io.EOF && nRead > 0 {
+			err = io.ErrUnexpectedEOF
 		}
-		if nRead == n {
-			return b, nil
+		return err
+	}
+	for uint64(len(b)) < n {
+		if err := fill(); err != nil {
+			return b[:nRead], err
 		}
 		size *= 2
 		if size > n {
@@ -217,6 +217,8 @@ func readFull(r io.Reader, n uint64) ([]byte, error) {
 		copy(grown, b)
 		b = grown
 	}
+	err := fill()
+	return b[:nRead], err
 }
 
 func (d *valueDecoder) readString(r io.Reader, n uint64) (interface{}, error) {

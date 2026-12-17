@@ -3,6 +3,7 @@ package ebml
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"reflect"
 	"runtime"
@@ -436,7 +437,8 @@ func TestReadValue_ReadUnexpectedEOF(t *testing.T) {
 		t.Run("Read "+c.t.String(), func(t *testing.T) {
 			for l := 0; l < len(c.b)-1; l++ {
 				r := bytes.NewReader(c.b[:l])
-				_, err := vd.decode(c.t, r, uint64(len(c.b)))
+				var err error
+				within(t, func() { _, err = vd.decode(c.t, r, uint64(len(c.b))) })
 				if !errors.Is(err, io.ErrUnexpectedEOF) {
 					t.Errorf("Expected error against short (%d bytes) %s: %v, got: %v",
 						l, c.t.String(), io.ErrUnexpectedEOF, err)
@@ -465,7 +467,7 @@ func TestReadValue_SizeWithoutData(t *testing.T) {
 			var before, after runtime.MemStats
 			runtime.GC()
 			runtime.ReadMemStats(&before)
-			_, _ = vd.decode(c.t, bytes.NewReader(c.b), DefaultMaxLeafElementSize)
+			within(t, func() { _, _ = vd.decode(c.t, bytes.NewReader(c.b), DefaultMaxLeafElementSize) })
 			runtime.ReadMemStats(&after)
 			if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 1024*1024 {
 				t.Errorf("Expected at most 1 MiB allocated for %s of %d bytes stated and %d bytes of data, got: %d",
@@ -483,28 +485,113 @@ func TestReadValue_LargeBinary(t *testing.T) {
 
 	vd := &valueDecoder{}
 
-	v, err := vd.decode(DataTypeBinary, bytes.NewReader(b), uint64(len(b)))
-	if err != nil {
-		t.Fatalf("Unexpected error: %v", err)
-	}
-	if !bytes.Equal(v.([]byte), b) {
-		t.Errorf("Expected %d bytes read back unchanged", len(b))
-	}
+	t.Run("Normal", func(t *testing.T) {
+		var v interface{}
+		var err error
+		within(t, func() { v, err = vd.decode(DataTypeBinary, bytes.NewReader(b), uint64(len(b))) })
+		if err != nil {
+			t.Fatalf("Unexpected error: %v", err)
+		}
+		if !bytes.Equal(v.([]byte), b) {
+			t.Errorf("Expected %d bytes read back unchanged", len(b))
+		}
+	})
 
 	// Data ending inside a buffer, and data ending exactly where a buffer ends,
 	// so that the next read finds nothing at all: both are short.
-	for _, l := range []int{3 * maxInitialReadSize, maxInitialReadSize, 2 * maxInitialReadSize} {
-		_, err = vd.decode(DataTypeBinary, bytes.NewReader(b[:l]), uint64(len(b)))
-		if !errors.Is(err, io.ErrUnexpectedEOF) {
-			t.Errorf("Expected error against short (%d bytes) Binary: %v, got: %v",
-				l, io.ErrUnexpectedEOF, err)
+	t.Run("Short", func(t *testing.T) {
+		for _, n := range []int{3, 1, 2} {
+			l := maxInitialReadSize * n
+			t.Run(fmt.Sprintf("DataEndAtBufferEnd%d", n), func(t *testing.T) {
+				var err error
+				within(t, func() { _, err = vd.decode(DataTypeBinary, bytes.NewReader(b[:l]), uint64(len(b))) })
+				if !errors.Is(err, io.ErrUnexpectedEOF) {
+					t.Errorf("Expected error against short (%d bytes) Binary: %v, got: %v",
+						l, io.ErrUnexpectedEOF, err)
+				}
+			})
+		}
+	})
+}
+
+// eofWithDataReader returns io.EOF together with the last bytes, which
+// io.Reader allows.
+type eofWithDataReader struct {
+	b []byte
+}
+
+func (r *eofWithDataReader) Read(p []byte) (int, error) {
+	n := copy(p, r.b)
+	r.b = r.b[n:]
+	if len(r.b) == 0 {
+		return n, io.EOF
+	}
+	return n, nil
+}
+
+// within runs f and fails the test, instead of hanging it, if f does not
+// return in time.
+func within(t *testing.T, f func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		f()
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("did not return")
+	}
+}
+
+// readFullWithin calls readFull under within.
+func readFullWithin(t *testing.T, r io.Reader, n uint64) ([]byte, error) {
+	t.Helper()
+	var b []byte
+	var err error
+	within(t, func() { b, err = readFull(r, n) })
+	return b, err
+}
+
+func TestReadFull_EOFWithLastData(t *testing.T) {
+	for _, size := range []int{1, maxInitialReadSize, 3*maxInitialReadSize + 5} {
+		b := make([]byte, size)
+		for i := range b {
+			b[i] = byte(i % 251)
+		}
+		got, err := readFullWithin(t, &eofWithDataReader{b: b}, uint64(size))
+		if err != nil {
+			t.Errorf("Unexpected error for %d bytes: %v", size, err)
+		}
+		if !bytes.Equal(got, b) {
+			t.Errorf("Expected %d bytes read back unchanged, got: %d", size, len(got))
 		}
 	}
 }
 
+// onceFailedReader fails the test if it is read again after it has
+// returned an error.
+type onceFailedReader struct {
+	t      *testing.T
+	r      io.Reader
+	failed bool
+}
+
+func (r *onceFailedReader) Read(p []byte) (int, error) {
+	if r.failed {
+		r.t.Error("Read called again after it returned an error")
+	}
+	n, err := r.r.Read(p)
+	if err != nil {
+		r.failed = true
+	}
+	return n, err
+}
+
 func TestReadFull_EndsAtBufferBoundary(t *testing.T) {
 	b := make([]byte, maxInitialReadSize)
-	got, err := readFull(bytes.NewReader(b), 2*maxInitialReadSize)
+	got, err := readFullWithin(t, &onceFailedReader{t: t, r: bytes.NewReader(b)}, 2*maxInitialReadSize)
 	if err != io.ErrUnexpectedEOF {
 		t.Errorf("Expected %v, got: %v", io.ErrUnexpectedEOF, err)
 	}
