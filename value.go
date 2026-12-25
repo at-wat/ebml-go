@@ -494,13 +494,14 @@ func encodeUInt(i interface{}, n uint64) ([]byte, error) {
 	}
 }
 
-func encodeDate(i interface{}, n uint64) ([]byte, error) {
+func encodeDate(i interface{}, _ uint64) ([]byte, error) {
 	v, ok := i.(time.Time)
 	if !ok {
 		return []byte{}, wrapErrorf(ErrInvalidType, "writing %T as date", i)
 	}
 	dtns := v.Sub(time.Unix(DateEpochInUnixtime, 0)).Nanoseconds()
-	return encodeInt(int64(dtns), n)
+	// Unlike the other integers, a date always has 8 bytes. (RFC 8794 section 7.6)
+	return encodeInt(dtns, 8)
 }
 
 func encodeFloat32(i float32) ([]byte, error) {
