@@ -432,6 +432,57 @@ func TestUnmarshal_Chan(t *testing.T) {
 	})
 }
 
+func TestUnmarshal_Overwrite(t *testing.T) {
+	// Two Tracks elements, with two TrackEntry elements in the second.
+	data := []byte{
+		0x16, 0x54, 0xae, 0x6b, 0x85,
+		0xae, 0x83, 0xd7, 0x81, 0x01,
+		0x16, 0x54, 0xae, 0x6b, 0x8a,
+		0xae, 0x83, 0xd7, 0x81, 0x02,
+		0xae, 0x83, 0xd7, 0x81, 0x03,
+	}
+	type entry struct {
+		TrackNumber uint64
+	}
+	type tracks struct {
+		TrackEntry []entry
+		CRC32      []byte
+		Void       chan []byte
+	}
+	var all struct{ Tracks tracks }
+	if err := Unmarshal(bytes.NewReader(data), &all); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(all.Tracks.TrackEntry, []entry{{1}, {2}, {3}}) {
+		t.Fatalf("unexpected default entries: %v", all.Tracks.TrackEntry)
+	}
+
+	var last struct {
+		Tracks tracks `ebml:",overwrite"`
+	}
+	ch := make(chan []byte)
+	last.Tracks.Void = ch
+	last.Tracks.CRC32 = []byte{42}
+	if err := Unmarshal(bytes.NewReader(data), &last); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(last.Tracks.TrackEntry, []entry{{2}, {3}}) {
+		t.Fatalf("unexpected last entries: %v", last.Tracks.TrackEntry)
+	}
+	if last.Tracks.Void != ch || !bytes.Equal(last.Tracks.CRC32, []byte{42}) {
+		t.Fatal("changed channel or binary field")
+	}
+
+	// An empty final Tracks must clear the list even if there is no child to decode.
+	empty := []byte{0x16, 0x54, 0xae, 0x6b, 0x80}
+	if err := Unmarshal(bytes.NewReader(empty), &last); err != nil {
+		t.Fatal(err)
+	}
+	if len(last.Tracks.TrackEntry) != 0 {
+		t.Fatalf("entries after empty Tracks: %v", last.Tracks.TrackEntry)
+	}
+}
+
 func TestUnmarshal_Tag(t *testing.T) {
 	var tagged struct {
 		DocCustomNamedType string `ebml:"EBMLDocType"`
