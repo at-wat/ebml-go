@@ -203,8 +203,15 @@ func marshalImpl(vo reflect.Value, w io.Writer, pos uint64, parent *Element, opt
 			}
 
 			var size uint64
+			var flushHooks func(uint64)
 			if e.t == DataTypeMaster {
-				p, err := marshalImpl(vn, bw, pos+headerSize, elem, options)
+				// Buffer hooks along with the payload until we know the
+				// width of this master's size field.
+				childOptions := options
+				if !unknown && elem != nil {
+					childOptions, flushHooks = options.bufferHooks()
+				}
+				p, err := marshalImpl(vn, bw, pos+headerSize, elem, childOptions)
 				if err != nil {
 					return pos, err
 				}
@@ -235,6 +242,10 @@ func marshalImpl(vo reflect.Value, w io.Writer, pos uint64, parent *Element, opt
 
 				if _, err := w.Write(bw.(*bytes.Buffer).Bytes()); err != nil {
 					return pos, err
+				}
+
+				if flushHooks != nil {
+					flushHooks(uint64(n))
 				}
 			}
 			for _, cb := range options.hooks {
@@ -309,6 +320,25 @@ type MarshalOption func(*MarshalOptions) error
 type MarshalOptions struct {
 	dataSizeLen uint64
 	hooks       []func(elem *Element)
+}
+
+func (opts MarshalOptions) bufferHooks() (*MarshalOptions, func(uint64)) {
+	hooks := opts.hooks
+	var children []*Element
+	opts.hooks = []func(*Element){func(child *Element) {
+		children = append(children, child)
+	}}
+	return &opts, func(offset uint64) {
+		// Fix all positions first: a hook can inspect its parents.
+		for _, child := range children {
+			child.Position += offset
+		}
+		for _, child := range children {
+			for _, cb := range hooks {
+				cb(child)
+			}
+		}
+	}
 }
 
 // WithDataSizeLen returns an MarshalOption which sets number of reserved bytes of element data size.

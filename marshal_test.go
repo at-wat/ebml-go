@@ -339,7 +339,7 @@ func TestMarshal_WithWriteHooks(t *testing.T) {
 
 	expected := map[string][]uint64{
 		"EBML":                     {0},
-		"EBML.EBMLDocTypeVersion":  {4},
+		"EBML.EBMLDocTypeVersion":  {5},
 		"Segment":                  {9},
 		"Segment.Cluster":          {21, 36},
 		"Segment.Cluster.Timecode": {33, 48},
@@ -362,6 +362,45 @@ func TestMarshal_WithWriteHooks(t *testing.T) {
 		t.Errorf("Invalid type of data: %T", v)
 	case v != 0:
 		t.Errorf("The value should be 0, got %d", v)
+	}
+}
+
+func TestMarshal_NestedWriteHookPositions(t *testing.T) {
+	var s struct {
+		Segment struct {
+			Info struct {
+				Title string
+			}
+		}
+	}
+	// The title and its header force both master sizes to use two bytes.
+	s.Segment.Info.Title = string(bytes.Repeat([]byte{'a'}, 124))
+
+	for _, width := range []int{0, 4} {
+		var encoded, b bytes.Buffer
+		if err := Marshal(&s, &encoded, WithDataSizeLen(width)); err != nil {
+			t.Fatal(err)
+		}
+		var order []string
+		hook := func(elem *Element) {
+			order = append(order, elem.Name)
+			for e := elem; e != nil; e = e.Parent {
+				want := bytes.Index(encoded.Bytes(), table[e.Type].b)
+				if int(e.Position) != want {
+					t.Errorf("width %d: %s position in %s hook = %d, want %d",
+						width, e.Name, elem.Name, e.Position, want)
+				}
+			}
+		}
+		if err := Marshal(&s, &b, WithDataSizeLen(width), WithElementWriteHooks(hook)); err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(b.Bytes(), encoded.Bytes()) {
+			t.Error("write hooks changed the encoded bytes")
+		}
+		if !reflect.DeepEqual(order, []string{"Title", "Info", "Segment"}) {
+			t.Errorf("unexpected hook order: %v", order)
+		}
 	}
 }
 
