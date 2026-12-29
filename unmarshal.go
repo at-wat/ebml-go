@@ -52,6 +52,11 @@ const maxElementDepth = 1024
 const DefaultMaxLeafElementSize = 128 * 1024 * 1024
 
 // Unmarshal EBML stream.
+//
+// On a struct field representing a master element, the `ebml:",overwrite"`
+// tag clears its direct list fields at the start of each occurrence.
+// For example, repeated Tracks elements then retain only the TrackEntry
+// list from the last Tracks. By default, entries accumulate across occurrences.
 func Unmarshal(r io.Reader, val interface{}, opts ...UnmarshalOption) error {
 	options := &UnmarshalOptions{
 		maxElementSize: DefaultMaxLeafElementSize,
@@ -78,7 +83,7 @@ func Unmarshal(r io.Reader, val interface{}, opts ...UnmarshalOption) error {
 	// Unify the behavior of the reader to always return `io.EOF` with `n == 0`.
 	rr := &rollbackReaderNop{Reader: r}
 	for {
-		if _, _, err := vd.readElement(rr, SizeUnknown, voe, 0, 0, nil, ElementInvalid, options); err != nil {
+		if _, _, err := vd.readElement(rr, SizeUnknown, voe, 0, 0, nil, ElementInvalid, false, options); err != nil {
 			if err == io.EOF {
 				return nil
 			}
@@ -87,7 +92,7 @@ func Unmarshal(r io.Reader, val interface{}, opts ...UnmarshalOption) error {
 	}
 }
 
-func (vd *valueDecoder) readElement(r0 io.Reader, n int64, vo reflect.Value, depth int, pos uint64, parent *Element, self ElementType, options *UnmarshalOptions) (io.Reader, uint64, error) {
+func (vd *valueDecoder) readElement(r0 io.Reader, n int64, vo reflect.Value, depth int, pos uint64, parent *Element, self ElementType, overwrite bool, options *UnmarshalOptions) (io.Reader, uint64, error) {
 	if depth > maxElementDepth {
 		return nil, pos, wrapErrorf(ErrElementTooDeep, "unmarshalling nested element at depth %d", depth)
 	}
@@ -106,8 +111,9 @@ func (vd *valueDecoder) readElement(r0 io.Reader, n int64, vo reflect.Value, dep
 
 	var mapOut bool
 	type fieldDef struct {
-		v    reflect.Value
-		stop bool
+		v         reflect.Value
+		stop      bool
+		overwrite bool
 	}
 	fieldMap := make(map[ElementType]fieldDef)
 	switch vo.Kind() {
@@ -124,6 +130,7 @@ func (vd *valueDecoder) readElement(r0 io.Reader, n int64, vo reflect.Value, dep
 				}
 				name = t.name
 				f.stop = t.stop
+				f.overwrite = t.overwrite
 			}
 			if name == "" {
 				name = vo.Type().Field(i).Name
@@ -131,6 +138,12 @@ func (vd *valueDecoder) readElement(r0 io.Reader, n int64, vo reflect.Value, dep
 			t, err := ElementTypeFromString(name)
 			if err != nil {
 				return nil, pos, err
+			}
+			if overwrite && f.v.Kind() == reflect.Slice && f.v.CanSet() {
+				// A binary []byte holds one value, not a list of children.
+				if t.DataType() != DataTypeBinary || f.v.Type() != reflect.TypeOf([]byte(nil)) {
+					f.v.Set(reflect.Zero(f.v.Type()))
+				}
 			}
 			fieldMap[t] = f
 		}
@@ -183,12 +196,13 @@ func (vd *valueDecoder) readElement(r0 io.Reader, n int64, vo reflect.Value, dep
 		}
 
 		var vnext reflect.Value
-		var stopHere bool
+		var stopHere, overwriteChildren bool
 		if vn, ok := fieldMap[v.e]; ok {
 			if !mapOut {
 				vnext = vn.v
 			}
 			stopHere = vn.stop
+			overwriteChildren = vn.overwrite
 		}
 
 		var chanSend reflect.Value
@@ -242,7 +256,7 @@ func (vd *valueDecoder) readElement(r0 io.Reader, n int64, vo reflect.Value, dep
 			if elem != nil {
 				elem.Value = vn.Interface()
 			}
-			r0, endPos, err := vd.readElement(r, int64(size), vn, depth+1, pos+headerSize, elem, v.e, options)
+			r0, endPos, err := vd.readElement(r, int64(size), vn, depth+1, pos+headerSize, elem, v.e, overwriteChildren, options)
 			if err != nil && err != io.EOF {
 				return r0, pos, err
 			}

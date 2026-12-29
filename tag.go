@@ -26,6 +26,7 @@ type structTag struct {
 	size      uint64
 	omitEmpty bool
 	stop      bool
+	overwrite bool
 }
 
 // ErrEmptyTag means that a tag string has empty item.
@@ -54,6 +55,8 @@ func parseTag(rawtag string) (*structTag, error) {
 			case "inf":
 				os.Stderr.WriteString("Deprecated: \"inf\" tag is replaced by \"size=unknown\"\n")
 				tag.size = SizeUnknown
+			case "overwrite":
+				tag.overwrite = true
 			case "stop":
 				tag.stop = true
 			default:
