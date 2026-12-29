@@ -166,7 +166,8 @@ func (vd *valueDecoder) readElement(r0 io.Reader, n int64, vo reflect.Value, dep
 		size, nb, err := vd.readDataSize(r)
 		headerSize += uint64(nb)
 
-		if n != SizeUnknown && pos+headerSize+size > pos0+uint64(n) {
+		// An unknown-sized master can end at the parent's reader limit (RFC 8794 §6.2).
+		if n != SizeUnknown && size != SizeUnknown && pos+headerSize+size > pos0+uint64(n) {
 			err = ErrInvalidElementSize
 		}
 		if err == nil && size == SizeUnknown && v.t != DataTypeMaster {
